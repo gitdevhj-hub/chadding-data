@@ -5,10 +5,14 @@
 
 하는 일
 1. 카메라(주정차 단속 CCTV, 경찰청 주정차·보호구역 카메라) 근처의 도로 구간(링크)만 남긴다.
-2. 이름이 같은 도로가 이어지면 하나의 "도로"로 묶는다. (양방향 링크, 중앙분리대로 나뉜 차로도 같이)
-3. 카메라마다 가장 가까운 도로를 붙인다.
+2. 교차로에서 교차로까지를 하나의 "구간"으로 묶는다. (형식 3부터)
+   - 같은 두 노드를 잇는 양방향 링크는 같은 구간 (중앙선만 있는 길은 양쪽 길가가 같은 구간)
+   - 갈림길이 아닌 노드(이웃 노드가 둘뿐: 차로 수·속도가 바뀌는 곳 등)를 지나 같은 이름으로 이어지면 같은 구간
+   - 중앙분리대로 나뉜 길은 방향마다 노드가 달라서 다른 구간 (건너편 차로의 카메라는 세지 않는다)
+   (형식 1·2는 이름이 같은 도로 전체를 하나로 묶었다. 너무 넓어서 바꿈, 2026-12-02)
+3. 카메라마다 가장 가까운 구간을 붙인다. 구간마다 도로 이름 번호도 쓴다. (교차로 바로 건너 같은 도로의 카메라를 가까울 때만 세려고)
 
-앱은 차가 서 있는 도로(가장 가까운 링크)를 찾고, 그 도로에 붙은 카메라가 가까이 있을 때만 알려준다.
+앱은 차가 서 있는 구간(가장 가까운 링크)을 찾고, 그 구간에 붙은 카메라가 가까이 있을 때만 알려준다.
 외부 라이브러리 없이 돈다. (shp/dbf 읽기, 좌표 변환을 직접 한다)
 """
 import math
@@ -172,11 +176,19 @@ def build(zip_path, targets):
         shp = z.read(member("MOCT_LINK.SHP"))
         dbf = z.read(member("MOCT_LINK.DBF"))
 
+    # 노드마다 이웃 노드 (갈림길인지 보려고). 전국 링크를 한 번 훑는다.
+    neighbors = defaultdict(set)
+    for f_node, t_node in read_dbf(dbf, ["F_NODE", "T_NODE"]):
+        f_node, t_node = f_node.strip(), t_node.strip()
+        neighbors[f_node].add(t_node)
+        neighbors[t_node].add(f_node)
+
     pieces = []        # (조각 [(x, y), ...], 도로 이름, 링크 번호)
+    link_nodes = {}    # 남긴 링크 → (시작 노드, 끝 노드, 도로 이름)
     best = [(t[4], -1) for t in targets]  # 카메라마다 (거리, (링크, 선분))
     total = 0
     reach_max = max(t[2] for t in targets) + KEEP_MARGIN
-    for link, (line, (name,)) in enumerate(zip(read_shp(shp), read_dbf(dbf, ["ROAD_NAME"]))):
+    for link, (line, (name, f_node, t_node)) in enumerate(zip(read_shp(shp), read_dbf(dbf, ["ROAD_NAME", "F_NODE", "T_NODE"]))):
         total += 1
         if len(line) < 2:
             continue
@@ -205,6 +217,7 @@ def build(zip_path, targets):
             keep.append(close)
         if not any(keep):
             continue
+        link_nodes[link] = (f_node.strip(), t_node.strip(), label)
         k = 0
         while k < len(keep):
             if not keep[k]:
@@ -216,14 +229,47 @@ def build(zip_path, targets):
             pieces.append((line[k:j + 1], label, link, k, j))
             k = j
 
-    # 도로 묶음: 이름이 같으면 같은 도로 (양방향 링크는 노드가 서로 달라서 이름으로 묶는다).
-    # 카메라와 차를 100~200m 안에서만 비교하므로, 이름이 같은 다른 도로와 섞일 일은 거의 없다.
-    # 이름이 없는 링크는 링크마다 따로.
+    # 구간 묶음: 교차로에서 교차로까지 (위 설명 2)
+    parent = {link: link for link in link_nodes}
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+
+    by_pair = defaultdict(list)       # 두 노드(순서 없음) → 링크들 (양방향)
+    by_node = defaultdict(list)       # 노드 → 그 노드에 닿는 링크들
+    for link, (f_node, t_node, label) in link_nodes.items():
+        by_pair[frozenset((f_node, t_node))].append(link)
+        by_node[f_node].append(link)
+        by_node[t_node].append(link)
+    for links in by_pair.values():
+        for other in links[1:]:
+            union(links[0], other)
+    for node, links in by_node.items():
+        if len(neighbors[node]) > 2:
+            continue                  # 갈림길(교차로)에서는 끊는다
+        for a in links:
+            for b in links:
+                if a < b and link_nodes[a][2] == link_nodes[b][2]:
+                    union(a, b)
+
     group_ids = {}
+    group_names = []                  # 구간마다 도로 이름 번호 (0: 이름 없음)
+    name_ids = {"": 0}
     piece_group = []
     for piece, label, link, k0, k1 in pieces:
-        key = ("name", label) if label else ("link", link)
-        piece_group.append(group_ids.setdefault(key, len(group_ids)))
+        root = find(link)
+        if root not in group_ids:
+            group_ids[root] = len(group_ids)
+            group_names.append(name_ids.setdefault(label, len(name_ids)) if label else 0)
+        piece_group.append(group_ids[root])
 
     # 카메라마다 붙은 도로 번호
     piece_of = defaultdict(list)
@@ -283,7 +329,7 @@ def build(zip_path, targets):
         "roads": len(group_ids), "points": len(coords) // 2,
         "attached": sum(r >= 0 for r in target_roads), "targets": len(targets),
     }
-    return {"coords": coords, "lengths": lengths, "groups": groups}, target_roads, stats
+    return {"coords": coords, "lengths": lengths, "groups": groups, "names": group_names}, target_roads, stats
 
 
 # ---------------------------------------------------------------- 파일로 쓰기
@@ -307,18 +353,21 @@ def _zigzag(value):
 def encode(roads, cctv_roads, camera_roads, updated_at, school_roads=None):
     """앱이 빠르게 읽도록 작은 바이너리로 쓴다. (앱의 RoadIndex가 같은 순서로 읽는다)
 
-    "NFRD" 1(형식 번호)
+    "NFRD" 3(형식 번호)
     updatedAt 길이 + UTF-8      (parking-info.json의 updatedAt과 같아야 앱이 쓴다)
     조각 수
-      조각마다: 도로 번호, 점 수
+      조각마다: 도로(구간) 번호, 점 수
     점들: 앞 점과의 차이 (위도, 경도, 1e-5도 정수, zigzag)
     CCTV 수, CCTV마다 도로 번호 + 1 (0: 붙은 도로 없음)
     카메라 수, 카메라마다 도로 번호 + 1
-    (형식 2) 어린이보호구역 시설 수, 시설마다 주소 도로 번호 + 1
+    (형식 2부터) 어린이보호구역 시설 수, 시설마다 주소 도로 번호 + 1
+    (형식 3부터) 구간 수, 구간마다 도로 이름 번호 (0: 이름 없음. 같은 번호면 같은 이름)
     숫자는 모두 varint
+    형식 3부터 "도로 번호"는 교차로~교차로 구간이다. (형식 1·2는 이름이 같은 도로 전체)
     """
     out = bytearray(b"NFRD")
-    out.append(1 if school_roads is None else 2)
+    names = roads.get("names")
+    out.append(3 if names is not None and school_roads is not None else 1 if school_roads is None else 2)
     label = updated_at.encode()
     _varint(len(label), out)
     out += label
@@ -332,4 +381,8 @@ def encode(roads, cctv_roads, camera_roads, updated_at, school_roads=None):
         _varint(len(values), out)
         for value in values:
             _varint(value + 1, out)
+    if out[4] == 3:
+        _varint(len(names), out)
+        for value in names:
+            _varint(value, out)
     return bytes(out)

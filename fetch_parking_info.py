@@ -12,6 +12,7 @@ GitHub Actions가 매달 자동으로 실행한다. (.github/workflows/update-da
   2. 전국어린이보호구역표준데이터 (오픈API) → 보호구역 시설 위치
   3. 전국주차장정보표준데이터 (오픈API)     → 주차장 위치와 이름
   4. 전국무인교통단속카메라표준데이터 (오픈API, 경찰청) → 주정차 단속 카메라, 어린이·노인보호구역 카메라 (과속·신호만 하는 카메라는 뺀다)
+  5. 경찰청_전국 보호구역 현황 (오픈API, 심의승인) → 보호구역 실제 범위 protect-zones.bin (build_zones.py, 없어도 됨)
 
 API 주소는 아래 기본값을 쓰고, 다르면 환경변수(SCHOOL_API, PARKING_API)로 바꾼다.
 (공공데이터포털 > 마이페이지 > 활용신청한 API > "상세기능"에서 정확한 주소를 확인할 수 있다)
@@ -279,6 +280,38 @@ def build_roads_file(result, school_roads):
         return 0
 
 
+def build_zones_file(key, school):
+    """경찰청 전국 보호구역 현황(실제 범위)으로 protect-zones.bin을 만든다. (build_zones.py)
+    활용신청 전이거나 실패하면 지난 파일을 그대로 둔다. 앱은 이 파일이 없으면 예전처럼 카메라·시설로 짐작한다.
+    돌려주는 것: (파일 크기, 만든 날) — 파일이 없으면 (0, "")"""
+    def existing():
+        if not os.path.exists("protect-zones.bin"):
+            return 0, ""
+        with open("protect-zones.bin", "rb") as f:
+            data = f.read()
+        length = data[5] if len(data) > 5 else 0       # 날짜 길이는 한 바이트(128 미만)
+        return len(data), data[6:6 + length].decode("utf-8", "replace")
+
+    if os.environ.get("ZONES_DISABLED"):
+        print("보호구역 범위: 꺼 둠 (ZONES_DISABLED)")
+        return existing()
+    try:
+        import build_zones
+        size, kinds = build_zones.build_file(key, school, datetime.date.today().isoformat())
+        if kinds.get("?", 0) > sum(kinds.values()) / 2:
+            warn("  ! 보호구역 종류(어린이·노인·장애인)를 가리지 못한 영역이 많아요. 모두 보호구역으로 넣었어요. "
+                 "Actions 기록의 '첫 항목'을 보고 build_zones.kind_of를 맞춰 주세요.")
+        return size, datetime.date.today().isoformat()
+    except Exception as error:
+        size, date = existing()
+        message = f"  ! 보호구역 범위를 받지 못했어요 (지난 파일 {'그대로 씀' if size else '없음'}): {error}"
+        if "활용신청" in str(error) or "SERVICE_KEY" in str(error) or "등록되지 않은" in str(error):
+            print(message)      # 활용신청 전에는 매달 이슈를 만들지 않는다
+        else:
+            warn(message)
+        return size, date
+
+
 def main():
     key = os.environ.get("DATA_GO_KR_KEY", "").strip()
     if not key:
@@ -373,12 +406,16 @@ def main():
 
     size = os.path.getsize("parking-info.json")
     roads_bytes = build_roads_file(result, school_roads)
+    zones_bytes, zones_date = build_zones_file(key, school)
 
     # 앱이 "새 데이터가 있는지"만 가볍게 확인하는 작은 파일
     meta = {
         "updatedAt": result["updatedAt"],
         "bytes": size,
         "roadsBytes": roads_bytes,
+        # 보호구역 실제 범위 파일 (protect-zones.bin). 이번에 못 받았으면 지난 파일의 날짜·크기
+        "zonesBytes": zones_bytes,
+        "zonesUpdatedAt": zones_date,
         "counts": {
             "cctv": len(cctv) // 2, "schoolZones": len(school) // 2,
             "parkingLots": len(parking) // 2, "cameras": len(camera_points) // 2,

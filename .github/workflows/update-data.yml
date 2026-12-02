@@ -20,6 +20,7 @@ on:
       - "sources/**"
       - "fetch_parking_info.py"
       - "build_roads.py"
+      - "build_zones.py"
       - ".github/workflows/update-data.yml"
 
 permissions:
@@ -49,12 +50,14 @@ jobs:
           SCHOOL_API: ${{ vars.SCHOOL_API }}
           PARKING_API: ${{ vars.PARKING_API }}
           CAMERA_API: ${{ vars.CAMERA_API }}
+          ZONE_API: ${{ vars.ZONE_API }}
+          SGG_API: ${{ vars.SGG_API }}
         run: python3 fetch_parking_info.py
 
       - name: 바뀌었으면 올리기
         run: |
-          git add -N parking-roads.bin 2>/dev/null || true
-          if git diff --quiet -- parking-info.json parking-info-meta.json parking-roads.bin && git ls-files --error-unmatch parking-info-meta.json >/dev/null 2>&1; then
+          git add -N parking-roads.bin protect-zones.bin sources/sgg_codes.json 2>/dev/null || true
+          if git diff --quiet -- parking-info.json parking-info-meta.json parking-roads.bin protect-zones.bin sources/sgg_codes.json && git ls-files --error-unmatch parking-info-meta.json >/dev/null 2>&1; then
             echo "바뀐 내용이 없어요."
             exit 0
           fi
@@ -62,6 +65,8 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add parking-info.json parking-info-meta.json
           [ -f parking-roads.bin ] && git add parking-roads.bin
+          [ -f protect-zones.bin ] && git add protect-zones.bin
+          [ -f sources/sgg_codes.json ] && git add sources/sgg_codes.json
           git commit -m "주정차 정보 데이터 갱신 $(date +%Y-%m-%d)"
           git push
 
