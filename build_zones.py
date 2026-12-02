@@ -53,6 +53,13 @@ def _get(url, params, retries=3):
                 return json.loads(text)
             except json.JSONDecodeError:
                 raise RuntimeError(f"JSON이 아닌 응답 (활용신청·인증키 확인): {text[:300]}")
+        except urllib.error.HTTPError as error:
+            if error.code in (401, 403):
+                # 활용신청 전(또는 승인 전)이면 공공데이터포털이 403으로 막는다
+                raise RuntimeError(f"활용신청·승인 전으로 보여요 (HTTP {error.code}, {url.rsplit('/', 2)[-2]})")
+            if attempt == retries - 1:
+                raise RuntimeError(f"요청 실패: {error}")
+            time.sleep(3 * (attempt + 1))
         except (urllib.error.URLError, TimeoutError) as error:
             if attempt == retries - 1:
                 raise RuntimeError(f"요청 실패: {error}")

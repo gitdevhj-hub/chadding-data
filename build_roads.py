@@ -6,9 +6,10 @@
 하는 일
 1. 카메라(주정차 단속 CCTV, 경찰청 주정차·보호구역 카메라) 근처의 도로 구간(링크)만 남긴다.
 2. 교차로에서 교차로까지를 하나의 "구간"으로 묶는다. (형식 3부터)
-   - 같은 두 노드를 잇는 양방향 링크는 같은 구간 (중앙선만 있는 길은 양쪽 길가가 같은 구간)
+   - 표준노드링크는 방향마다 링크(와 교차로 노드)가 따로다. 같은 이름의 반대 방향 링크가 나란히(평균 20m 안) 있으면
+     한 방향 차로가 2개 이하인 길은 같은 구간으로 본다. (좁은 길은 단속 카메라가 양쪽 길가를 다 본다)
+     3개 이상인 큰길은 방향마다 다른 구간 (중앙분리대 건너편 차로의 카메라는 세지 않는다)
    - 갈림길이 아닌 노드(이웃 노드가 둘뿐: 차로 수·속도가 바뀌는 곳 등)를 지나 같은 이름으로 이어지면 같은 구간
-   - 중앙분리대로 나뉜 길은 방향마다 노드가 달라서 다른 구간 (건너편 차로의 카메라는 세지 않는다)
    (형식 1·2는 이름이 같은 도로 전체를 하나로 묶었다. 너무 넓어서 바꿈, 2026-12-02)
 3. 카메라마다 가장 가까운 구간을 붙인다. 구간마다 도로 이름 번호도 쓴다. (교차로 바로 건너 같은 도로의 카메라를 가까울 때만 세려고)
 
@@ -19,6 +20,10 @@ import math
 import struct
 import zipfile
 from collections import defaultdict
+
+# 반대 방향 링크를 같은 구간으로 보는 조건
+PAIR_DISTANCE = 20      # 두 링크 사이 평균 거리(m)
+PAIR_MAX_LANES = 2      # 한 방향 차로 수가 이 이하인 길만
 
 # 근처 링크를 남기는 거리(m). 차가 카메라에서 이만큼 안에 있을 때 도로를 비교하므로, 그보다 조금 넉넉하게.
 PARKING_RANGE = 100     # 주정차 카메라: 같은 도로 100m 안이면 단속될 수 있다고 본다
@@ -188,7 +193,7 @@ def build(zip_path, targets):
     best = [(t[4], -1) for t in targets]  # 카메라마다 (거리, (링크, 선분))
     total = 0
     reach_max = max(t[2] for t in targets) + KEEP_MARGIN
-    for link, (line, (name, f_node, t_node)) in enumerate(zip(read_shp(shp), read_dbf(dbf, ["ROAD_NAME", "F_NODE", "T_NODE"]))):
+    for link, (line, (name, f_node, t_node, lanes)) in enumerate(zip(read_shp(shp), read_dbf(dbf, ["ROAD_NAME", "F_NODE", "T_NODE", "LANES"]))):
         total += 1
         if len(line) < 2:
             continue
@@ -217,7 +222,11 @@ def build(zip_path, targets):
             keep.append(close)
         if not any(keep):
             continue
-        link_nodes[link] = (f_node.strip(), t_node.strip(), label)
+        try:
+            lane_count = int(float(lanes.strip() or 0))
+        except ValueError:
+            lane_count = 0
+        link_nodes[link] = (f_node.strip(), t_node.strip(), label, lane_count, line)
         k = 0
         while k < len(keep):
             if not keep[k]:
@@ -245,13 +254,41 @@ def build(zip_path, targets):
 
     by_pair = defaultdict(list)       # 두 노드(순서 없음) → 링크들 (양방향)
     by_node = defaultdict(list)       # 노드 → 그 노드에 닿는 링크들
-    for link, (f_node, t_node, label) in link_nodes.items():
+    by_cell = defaultdict(list)       # 가운데 점 칸(100m) → 링크들 (반대 방향 짝 찾기)
+    for link, (f_node, t_node, label, lanes, line) in link_nodes.items():
         by_pair[frozenset((f_node, t_node))].append(link)
         by_node[f_node].append(link)
         by_node[t_node].append(link)
+        mx, my = line[len(line) // 2]
+        by_cell[(int(mx // 100), int(my // 100))].append(link)
     for links in by_pair.values():
         for other in links[1:]:
             union(links[0], other)
+
+    def direction(line):
+        dx, dy = line[-1][0] - line[0][0], line[-1][1] - line[0][1]
+        n = math.hypot(dx, dy) or 1.0
+        return dx / n, dy / n
+
+    # 반대 방향 짝: 같은 이름, 거의 반대 방향, 나란히(평균 20m 안), 좁은 길
+    for link, (_, _, label, lanes, line) in link_nodes.items():
+        if not label or lanes > PAIR_MAX_LANES:
+            continue
+        ax, ay = direction(line)
+        mx, my = line[len(line) // 2]
+        cx, cy = int(mx // 100), int(my // 100)
+        for other in (o for dx in (-1, 0, 1) for dy in (-1, 0, 1) for o in by_cell.get((cx + dx, cy + dy), ())):
+            if other <= link:
+                continue
+            _, _, other_label, other_lanes, other_line = link_nodes[other]
+            if other_label != label or other_lanes > PAIR_MAX_LANES:
+                continue
+            bx, by = direction(other_line)
+            if ax * bx + ay * by > -0.7:
+                continue
+            mean = sum(point_line(x, y, other_line) for x, y in line) / len(line)
+            if mean <= PAIR_DISTANCE:
+                union(link, other)
     for node, links in by_node.items():
         if len(neighbors[node]) > 2:
             continue                  # 갈림길(교차로)에서는 끊는다
