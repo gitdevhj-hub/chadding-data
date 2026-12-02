@@ -1,7 +1,9 @@
 {
-  "updatedAt": "2026-12-01",
+  "updatedAt": "2026-12-02",
   "bytes": 3134488,
-  "roadsBytes": 2166693,
+  "roadsBytes": 6236959,
+  "zonesBytes": 0,
+  "zonesUpdatedAt": "",
   "counts": {
     "cctv": 14181,
     "schoolZones": 12131,
