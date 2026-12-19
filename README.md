@@ -143,6 +143,12 @@ API 주소가 기본값과 다르면 같은 화면의 Variables 탭에 `SCHOOL_A
 - 설정 > 업데이트 내역에서 글로 보기만 해요. (앱을 켤 때 뜨지 않아요)
 - `version`이 지금 설치된 앱 버전과 같으면 "지금 쓰고 있는 버전이에요"가 붙어요.
 
+## 개인정보처리방침·이용약관·문의 (legal/)
+
+App Store Connect에 넣는 공개 페이지예요. 앱 저장소(chadding)의 docs/legal과 내용을 같이 고쳐요.
+
+- [개인정보처리방침](legal/privacy.md), [이용약관](legal/terms.md), [문의](legal/support.md)
+
 ## 데이터 출처 (라이선스 표기)
 
 출처: 공공데이터포털(www.data.go.kr). 아래 데이터를 가공해 사용해요.
